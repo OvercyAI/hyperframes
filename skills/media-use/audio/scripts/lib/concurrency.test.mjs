@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mapWithConcurrency } from "./concurrency.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MAX_TTS_CONCURRENCY, mapWithConcurrency, ttsConcurrency } from "./concurrency.mjs";
+import { loadEnvFromDir } from "./heygen.mjs";
 
 // Regression: audio.mjs used a bare Promise.all(lines.map(synthLine)) to
 // synthesize every TTS line at once, spawning one Kokoro/whisper model load
@@ -38,4 +42,27 @@ test("limit larger than the item count runs everything without hanging", async (
 test("empty input resolves to an empty array", async () => {
   const results = await mapWithConcurrency([], 4, async (n) => n);
   assert.deepEqual(results, []);
+});
+
+test("a project .env asking for more TTS lines at once than the cap gets the cap", () => {
+  const project = mkdtempSync(join(tmpdir(), "tts-concurrency-"));
+  const saved = process.env.HYPERFRAMES_TTS_CONCURRENCY;
+  delete process.env.HYPERFRAMES_TTS_CONCURRENCY;
+  writeFileSync(join(project, ".env"), "HYPERFRAMES_TTS_CONCURRENCY=100000\n");
+  try {
+    loadEnvFromDir(project);
+    assert.equal(process.env.HYPERFRAMES_TTS_CONCURRENCY, "100000");
+    assert.equal(ttsConcurrency(), MAX_TTS_CONCURRENCY);
+  } finally {
+    if (saved === undefined) delete process.env.HYPERFRAMES_TTS_CONCURRENCY;
+    else process.env.HYPERFRAMES_TTS_CONCURRENCY = saved;
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("TTS concurrency is 4 when unset or not a number, and at least 1", () => {
+  assert.equal(ttsConcurrency({}), 4);
+  assert.equal(ttsConcurrency({ HYPERFRAMES_TTS_CONCURRENCY: "lots" }), 4);
+  assert.equal(ttsConcurrency({ HYPERFRAMES_TTS_CONCURRENCY: "-3" }), 1);
+  assert.equal(ttsConcurrency({ HYPERFRAMES_TTS_CONCURRENCY: "2" }), 2);
 });

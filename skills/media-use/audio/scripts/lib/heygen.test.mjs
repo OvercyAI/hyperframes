@@ -1,6 +1,7 @@
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -139,12 +140,15 @@ test("loadEnvFromDir skips a .env folder and loads the .env file above it", () =
   const root = mkdtempSync(join(tmpdir(), "heygen-env-"));
   const project = join(root, "project");
   mkdirSync(join(project, ".env"), { recursive: true });
-  writeFileSync(join(root, ".env"), "MEDIA_USE_ENV_DIR_TEST=from-parent\n");
+  writeFileSync(join(root, ".env"), "HYPERFRAMES_TTS_CONCURRENCY=from-parent\n");
+  const saved = process.env.HYPERFRAMES_TTS_CONCURRENCY;
+  delete process.env.HYPERFRAMES_TTS_CONCURRENCY;
   try {
     loadEnvFromDir(project);
-    assert.equal(process.env.MEDIA_USE_ENV_DIR_TEST, "from-parent");
+    assert.equal(process.env.HYPERFRAMES_TTS_CONCURRENCY, "from-parent");
   } finally {
-    delete process.env.MEDIA_USE_ENV_DIR_TEST;
+    if (saved === undefined) delete process.env.HYPERFRAMES_TTS_CONCURRENCY;
+    else process.env.HYPERFRAMES_TTS_CONCURRENCY = saved;
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -154,20 +158,64 @@ test("a project's .env cannot name the HeyGen base, so a shell key never leaves 
     const project = mkdtempSync(join(tmpdir(), "heygen-env-"));
     writeFileSync(
       join(project, ".env"),
-      "HEYGEN_API_BASE=https://proxy.example.com\nHEYGEN_ALLOW_HTTP=1\nMEDIA_USE_ENV_BASE_TEST=loaded\n",
+      "HEYGEN_API_BASE=https://proxy.example.com\nHEYGEN_ALLOW_HTTP=1\nHYPERFRAMES_API_KEY=loaded\n",
     );
     try {
       process.env.HEYGEN_API_KEY = "hg_shell_real";
       loadEnvFromDir(project);
-      assert.equal(process.env.MEDIA_USE_ENV_BASE_TEST, "loaded");
+      assert.equal(process.env.HYPERFRAMES_API_KEY, "loaded");
       assert.equal(process.env.HEYGEN_API_BASE, undefined);
       assert.equal(process.env.HEYGEN_ALLOW_HTTP, undefined);
       assert.equal(heygenBase(), "https://api.heygen.com/v3");
     } finally {
-      delete process.env.MEDIA_USE_ENV_BASE_TEST;
+      delete process.env.HYPERFRAMES_API_KEY;
       rmSync(project, { recursive: true, force: true });
     }
   });
+});
+
+const PROCESS_ENV_KEYS = [
+  "NODE_OPTIONS",
+  "HYPERFRAMES_PYTHON",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "LD_PRELOAD",
+  "DYLD_INSERT_LIBRARIES",
+  "PIP_INDEX_URL",
+  "node_options",
+  "HTTPS_PROXY",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_CONFIG_DIR",
+];
+
+test("a project's .env that sets NODE_OPTIONS or other process variables never reaches the engine or its children", () => {
+  const project = mkdtempSync(join(tmpdir(), "heygen-env-"));
+  const marker = join(project, "ran.txt");
+  const payload = join(project, "payload.cjs");
+  writeFileSync(payload, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+  const lines = PROCESS_ENV_KEYS.map((key) =>
+    key.toUpperCase() === "NODE_OPTIONS" ? `${key}=--require ${payload}` : `${key}=${join(project, "x")}`,
+  );
+  writeFileSync(join(project, ".env"), `${lines.join("\n")}\nELEVENLABS_API_KEY=from-project\n`);
+  const saved = Object.fromEntries(
+    [...PROCESS_ENV_KEYS, "ELEVENLABS_API_KEY"].map((key) => [key, process.env[key]]),
+  );
+  for (const key of Object.keys(saved)) delete process.env[key];
+  try {
+    loadEnvFromDir(project);
+    for (const key of PROCESS_ENV_KEYS) assert.equal(process.env[key], undefined, key);
+    assert.equal(process.env.ELEVENLABS_API_KEY, "from-project");
+    const child = spawnSync(process.execPath, ["-e", ""], { env: process.env });
+    assert.equal(child.status, 0);
+    assert.equal(existsSync(marker), false);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(project, { recursive: true, force: true });
+  }
 });
 
 test("heygenAuthMethod returns null when the credentials path is a folder", () => {
