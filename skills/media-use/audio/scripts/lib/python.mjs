@@ -16,6 +16,8 @@
 // the CLI's `findPython()`; ignoring it made BGM silently disable itself (#4614).
 
 import { spawnSync } from "node:child_process";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // Accept only an interpreter whose `--version` reports Python 3, as the CLI's
 // `validatePythonOverride()` does. Exit status alone would take a Python 2
@@ -44,7 +46,7 @@ export function resolvePythonCommand(
   probe = defaultProbe,
   env = process.env,
 ) {
-  const override = env.HYPERFRAMES_PYTHON;
+  const override = launchingInterpreter(env.HYPERFRAMES_PYTHON);
   if (override && probe(override, ["--version"])) return [override];
   const candidates =
     platform === "win32" ? [["python3"], ["python"], ["py", "-3"]] : [["python3"], ["python"]];
@@ -69,6 +71,24 @@ export function pythonCommand() {
  */
 export function pythonInvocation(extraArgs, prefix = pythonCommand()) {
   return { cmd: prefix[0], args: [...prefix.slice(1), ...extraArgs] };
+}
+
+const ENGINE_DIR = dirname(fileURLToPath(import.meta.url));
+
+function launchingInterpreter(command) {
+  return command && (isAbsolute(command) || !/[\\/]/.test(command)) ? command : null;
+}
+
+export function pythonSpawnOptions(opts = {}, env = process.env, startDir = process.cwd()) {
+  const credentials = env.GOOGLE_APPLICATION_CREDENTIALS;
+  return {
+    ...opts,
+    cwd: ENGINE_DIR,
+    env:
+      credentials && !isAbsolute(credentials)
+        ? { ...env, GOOGLE_APPLICATION_CREDENTIALS: resolve(startDir, credentials) }
+        : env,
+  };
 }
 
 /** Test-only: clear the cached resolution so a test can re-probe. */

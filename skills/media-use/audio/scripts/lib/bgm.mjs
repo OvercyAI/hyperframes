@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, openSync, closeSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { downloadTo, searchSounds } from "./heygen.mjs";
 import { agentWritePath } from "./media-record.mjs";
-import { pythonInvocation } from "./python.mjs";
+import { pythonInvocation, pythonSpawnOptions } from "./python.mjs";
 
 const r3 = (x) => Number(x.toFixed(3));
 const lyriaKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
@@ -32,7 +32,7 @@ const LYRIA_PY_PROBE = "import google.genai";
 
 function pyOk(probe) {
   const { cmd, args } = pythonInvocation(["-c", probe]);
-  return spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
+  return spawnSync(cmd, args, pythonSpawnOptions({ stdio: "ignore" })).status === 0;
 }
 // `python -m pip`, not a bare `pip` binary: a Homebrew/system Python often
 // exposes only `python3`/`pip3` on PATH, so a plain `pip` spawn silently
@@ -42,7 +42,7 @@ function pyOk(probe) {
 // different Python installation than `python3` if more than one is on PATH.
 function pipInstall(deps) {
   const { cmd, args } = pythonInvocation(["-m", "pip", "install", "-q", ...deps]);
-  return spawnSync(cmd, args, { stdio: "ignore" }).status === 0;
+  return spawnSync(cmd, args, pythonSpawnOptions({ stdio: "ignore" })).status === 0;
 }
 
 // ── retrieval (HeyGen music library) ──────────────────────────────────────────
@@ -144,7 +144,7 @@ export function generateBgmDetached({
       prompt,
     ]);
     rmSync(abs, { force: true }); // wait-bgm takes any file here as the finished track
-    const proc = spawn(cmd, args, { detached: true, stdio: ["ignore", fd, fd] });
+    const proc = spawn(cmd, args, pythonSpawnOptions({ detached: true, stdio: ["ignore", fd, fd] }));
     proc.unref();
     closeSync(fd);
     return {
@@ -163,7 +163,7 @@ export function generateBgmDetached({
     const script = musicgenScript({ prompt, abs, targetS, seedS });
     const { cmd, args } = pythonInvocation(["-c", script]);
     rmSync(abs, { force: true });
-    const proc = spawn(cmd, args, { detached: true, stdio: ["ignore", fd, fd] });
+    const proc = spawn(cmd, args, pythonSpawnOptions({ detached: true, stdio: ["ignore", fd, fd] }));
     proc.unref();
     closeSync(fd);
     return {
