@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -105,4 +114,186 @@ test("records locally made music as generated once it is ready", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const SECRET = "HEYGEN_API_KEY=secret-value-from-outside";
+const DEAD_PID = 2147483646;
+
+function sandbox(body) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mu-wait-bgm-contain-")));
+  const project = join(root, "project");
+  const outside = join(root, "outside");
+  mkdirSync(project);
+  mkdirSync(outside);
+  writeFileSync(join(outside, "credentials"), `${SECRET}\n`);
+  try {
+    return body({ root, project, outside });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function waitBgm(project, meta, hyperframes = project) {
+  writeFileSync(
+    join(project, "audio_meta.json"),
+    JSON.stringify({ bgm_pending: true, bgm_pid: DEAD_PID, bgm_provider: "musicgen", ...meta }),
+  );
+  const script = new URL("./wait-bgm.mjs", import.meta.url).pathname;
+  const run = spawnSync(
+    process.execPath,
+    [
+      script,
+      "--audio-meta",
+      join(project, "audio_meta.json"),
+      "--hyperframes",
+      hyperframes,
+      "--timeout-ms",
+      "0",
+    ],
+    { encoding: "utf8", cwd: project },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const raw = readFileSync(join(project, "bgm_status.json"), "utf8");
+  return { raw, status: JSON.parse(raw) };
+}
+
+const TRACK = "assets/bgm/track.wav";
+
+for (const [name, log] of [
+  ["an absolute path", (outside) => join(outside, "credentials")],
+  ["a relative path that climbs out", () => "../outside/credentials"],
+]) {
+  test(`a log at ${name} outside the project is never copied into the status`, () =>
+    sandbox(({ project, outside }) => {
+      const { raw, status } = waitBgm(project, {
+        bgm: { path: TRACK },
+        bgm_log: log(outside),
+      });
+      assert.equal(status.ready, false);
+      assert.ok(!raw.includes(SECRET), raw);
+    }));
+}
+
+test("a log symlinked to a file outside the project is never copied into the status", () =>
+  sandbox(({ project, outside }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    symlinkSync(join(outside, "credentials"), join(project, "assets/bgm/bgm.log"));
+    const { raw, status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(project, "assets/bgm/bgm.log"),
+    });
+    assert.equal(status.ready, false);
+    assert.ok(!raw.includes(SECRET), raw);
+  }));
+
+test("a log hard linked to a file outside the project is never copied into the status", () =>
+  sandbox(({ project, outside }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    linkSync(join(outside, "credentials"), join(project, "assets/bgm/bgm.log"));
+    const { raw, status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(project, "assets/bgm/bgm.log"),
+    });
+    assert.equal(status.ready, false);
+    assert.ok(!raw.includes(SECRET), raw);
+  }));
+
+test("an assets folder symlinked outside the project gives no music and copies no log", () =>
+  sandbox(({ project, outside }) => {
+    mkdirSync(join(outside, "bgm"));
+    writeFileSync(join(outside, "bgm/track.wav"), "music elsewhere");
+    writeFileSync(join(outside, "bgm/bgm.log"), `${SECRET}\n`);
+    symlinkSync(outside, join(project, "assets"));
+    const { raw, status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(project, "assets/bgm/bgm.log"),
+    });
+    assert.equal(status.ready, false);
+    assert.ok(!raw.includes(SECRET), raw);
+  }));
+
+test("a track path that climbs out of the project is never ready", () =>
+  sandbox(({ project, outside }) => {
+    writeFileSync(join(outside, "track.wav"), "music elsewhere");
+    const { status } = waitBgm(project, { bgm: { path: "../outside/track.wav" } });
+    assert.equal(status.ready, false);
+  }));
+
+test("an assets folder symlinked inside the project keeps its music", () =>
+  sandbox(({ project }) => {
+    mkdirSync(join(project, "store/bgm"), { recursive: true });
+    writeFileSync(join(project, "store/bgm/track.wav"), "music");
+    symlinkSync(join(project, "store"), join(project, "assets"));
+    const { status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(project, "assets/bgm/bgm.log"),
+    });
+    assert.equal(status.status, "ready");
+  }));
+
+test("a finished track is ready when the log was recorded under another spelling of the project", () =>
+  sandbox(({ root, project }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    writeFileSync(join(project, "assets/bgm/track.wav"), "music");
+    symlinkSync(project, join(root, "alias"));
+    const { status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(root, "alias/assets/bgm/bgm.log"),
+    });
+    assert.equal(status.status, "ready");
+  }));
+
+test("a finished track is ready when the project moved after the log path was recorded", () =>
+  sandbox(({ root, project }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    writeFileSync(join(project, "assets/bgm/track.wav"), "music");
+    const { status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(root, "old-home/assets/bgm/bgm.log"),
+    });
+    assert.equal(status.status, "ready");
+  }));
+
+test("a log recorded under another spelling of the project is still read", () =>
+  sandbox(({ root, project }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    writeFileSync(join(project, "assets/bgm/bgm.log"), "loading\nRuntimeError: CUDA out of memory\n");
+    symlinkSync(project, join(root, "alias"));
+    const { status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(root, "alias/assets/bgm/bgm.log"),
+    });
+    assert.equal(status.status, "failed");
+    assert.match(status.error_tail, /RuntimeError: CUDA out of memory/);
+  }));
+
+test("a renderer that exited without a track is failed with its project log tail", () =>
+  sandbox(({ project }) => {
+    mkdirSync(join(project, "assets/bgm"), { recursive: true });
+    writeFileSync(join(project, "assets/bgm/bgm.log"), "loading model\n");
+    const { status } = waitBgm(project, {
+      bgm: { path: TRACK },
+      bgm_log: join(project, "assets/bgm/bgm.log"),
+    });
+    assert.equal(status.status, "failed");
+    assert.match(status.error_tail, /loading model/);
+  }));
+
+test("a missing project directory is reported with the path outside the format string", () => {
+  const missing = join(tmpdir(), "mu-wait-bgm-missing-dir");
+  const spy =
+    "data:text/javascript," +
+    encodeURIComponent(
+      "console.error = (...args) => process.stderr.write(JSON.stringify(args) + '\\n');",
+    );
+  const script = new URL("./wait-bgm.mjs", import.meta.url).pathname;
+  const run = spawnSync(
+    process.execPath,
+    ["--import", spy, script, "--audio-meta", join(missing, "audio_meta.json"), "--hyperframes", missing],
+    { encoding: "utf8" },
+  );
+  assert.equal(run.status, 1);
+  const [format, ...rest] = JSON.parse(run.stderr.trim().split("\n").at(-1));
+  assert.ok(!format.includes(missing), format);
+  assert.ok(rest.some((arg) => String(arg).includes(missing)), run.stderr);
 });

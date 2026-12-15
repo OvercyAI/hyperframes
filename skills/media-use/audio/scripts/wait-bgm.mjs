@@ -13,8 +13,18 @@
 //   node wait-bgm.mjs --audio-meta ./audio_meta.json --hyperframes . \
 //     [--timeout-ms 120000] [--interval-ms 2000] [--out ./bgm_status.json]
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { recordInManifest } from "./lib/media-record.mjs";
 
 const argv = process.argv.slice(2);
@@ -23,8 +33,8 @@ const flag = (name, def) => {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
 };
 
-function die(msg) {
-  console.error(`✗ wait-bgm.mjs: ${msg}`);
+function die(...msg) {
+  console.error("✗ wait-bgm.mjs:", ...msg);
   process.exit(1);
 }
 
@@ -75,6 +85,56 @@ function detectFailure(logTail) {
   return lines.slice(idx).join("\n").trim();
 }
 
+let projectRoot = "";
+try {
+  projectRoot = realpathSync(hyperframesDir);
+} catch {
+  die("hyperframes directory missing at", hyperframesDir);
+}
+
+function insideRoot(root, path) {
+  const rel = relative(root, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function realPathOf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function readProjectLog(path) {
+  const real = path && realPathOf(path);
+  if (!real || !insideRoot(projectRoot, real)) return { read: false, tail: "" };
+  let fd;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return { read: false, tail: "" };
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1) return { read: false, tail: "" };
+    return { read: true, tail: readTail(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function projectTrack(path) {
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch {
+    return { state: "absent" };
+  }
+  const real = realPathOf(path);
+  if (!info.isFile() || !real || !insideRoot(projectRoot, real)) return { state: "outside" };
+  return { state: "ready", size: info.size };
+}
+
 function writeStatus(status) {
   const payload = {
     generated_at: new Date().toISOString(),
@@ -84,12 +144,13 @@ function writeStatus(status) {
   return payload;
 }
 
-if (!existsSync(audioMetaPath)) die(`audio_meta.json missing at ${audioMetaPath}`);
+if (!existsSync(audioMetaPath)) die("audio_meta.json missing at", audioMetaPath);
 
 const audioMeta = JSON.parse(readFileSync(audioMetaPath, "utf8"));
 const bgmPath = audioMeta.bgm?.path || "";
-const bgmAbsPath = bgmPath ? join(hyperframesDir, bgmPath) : "";
+const bgmAbsPath = bgmPath ? resolve(hyperframesDir, join(".", String(bgmPath))) : "";
 const logPath = audioMeta.bgm_log || "";
+const logAbsPath = logPath ? resolve(projectRoot, String(logPath)) : "";
 const pid = audioMeta.bgm_pid || null;
 
 const base = {
@@ -117,13 +178,34 @@ if (!base.enabled) {
   process.exit(0);
 }
 
-const started = Date.now();
+let started = Date.now();
 let lastFailure = "";
 let lastTail = "";
 
+function refuse(message) {
+  const status = writeStatus({
+    ...base,
+    status: "failed",
+    ready: false,
+    waited_ms: Date.now() - started,
+    process_alive: isProcessAlive(pid),
+    message,
+    error_tail: "",
+  });
+  console.log(`! bgm: failed (${status.message})`);
+  process.exit(0);
+}
+
+if (!insideRoot(hyperframesDir, bgmAbsPath))
+  refuse("BGM track path is outside the project; not used.");
+
+started = Date.now();
 while (Date.now() - started <= timeoutMs) {
-  if (existsSync(bgmAbsPath)) {
-    const size = statSync(bgmAbsPath).size;
+  const track = projectTrack(bgmAbsPath);
+  if (track.state === "outside")
+    refuse("BGM track is a link or resolves outside the project; not used.");
+  if (track.state === "ready") {
+    const size = track.size;
     writeStatus({
       ...base,
       status: "ready",
@@ -135,14 +217,15 @@ while (Date.now() - started <= timeoutMs) {
     console.log(`✓ bgm: ready (${bgmPath}, ${size}B)`);
     const generated = { path: bgmPath, type: "bgm", source: "generated", provider: base.provider };
     for (const anomaly of recordInManifest(hyperframesDir, [generated]))
-      console.error(`  ${anomaly}`);
+      console.error(" ", anomaly);
     process.exit(0);
   }
 
-  lastTail = readTail(logPath);
+  const log = readProjectLog(logAbsPath);
+  lastTail = log.tail;
   lastFailure = detectFailure(lastTail);
   const alive = isProcessAlive(pid);
-  if (lastFailure || (!alive && logPath && existsSync(logPath))) {
+  if (lastFailure || (!alive && log.read)) {
     const message = lastFailure
       ? `BGM renderer failed; see ${logPath}.`
       : `BGM renderer exited without writing ${bgmPath}; see ${logPath}.`;
