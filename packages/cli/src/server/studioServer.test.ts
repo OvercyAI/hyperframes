@@ -142,6 +142,8 @@ afterEach(async () => {
   server = undefined;
   delete process.env.HYPERFRAMES_FFMPEG_PATH;
   delete process.env.HYPERFRAMES_FFPROBE_PATH;
+  delete process.env.HYPERFRAMES_PREVIEW_HOST;
+  delete process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -739,6 +741,160 @@ describe("host guarding on identity-bearing responses", () => {
     // The seed is no longer served here at all — Studio gets decisions
     // injected instead, so nothing needs it over HTTP.
     expect(Object.keys((await res.json()) as object)).toEqual(["distinctId"]);
+  });
+});
+
+describe("preview host and origin guard", () => {
+  function createFile(projectDir: string, name: string, headers: Record<string, string>) {
+    return server!.app.request(
+      `/api/projects/${encodeURIComponent(basename(projectDir))}/files/${name}`,
+      { method: "PUT", headers: { "If-None-Match": "*", ...headers }, body: "<html>new</html>" },
+    );
+  }
+
+  it("refuses a rebinding Host on reads and writes, even on a wildcard bind", async () => {
+    process.env.HYPERFRAMES_PREVIEW_HOST = "0.0.0.0";
+    process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS = "devbox.corp.example.com";
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    const host = "evil.example.com:3002";
+
+    expect((await server.app.request("/api/projects", { headers: { host } })).status).toBe(403);
+    expect((await server.app.request("/", { headers: { host } })).status).toBe(403);
+    const write = await createFile(projectDir, "rebound.html", {
+      host,
+      origin: "http://evil.example.com:3002",
+      "sec-fetch-site": "same-origin",
+    });
+    expect(write.status).toBe(403);
+    expect(existsSync(join(projectDir, "rebound.html"))).toBe(false);
+  });
+
+  it("refuses a rebound page's write even though the browser calls it same-origin", async () => {
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    const rebound = {
+      host: "evil.test",
+      origin: "http://evil.test",
+      "sec-fetch-site": "same-origin",
+    };
+
+    expect((await createFile(projectDir, "rebound.html", rebound)).status).toBe(403);
+    const desktop = await server.app.request("/api/open-in-desktop", {
+      method: "POST",
+      headers: rebound,
+    });
+    expect(desktop.status).toBe(403);
+    expect(existsSync(join(projectDir, "rebound.html"))).toBe(false);
+  });
+
+  it("refuses a cross-site write on an allowed LAN name", async () => {
+    process.env.HYPERFRAMES_PREVIEW_HOST = "0.0.0.0";
+    process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS = "devbox.corp.example.com";
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    const host = "devbox.corp.example.com:3002";
+
+    const attempts: Record<string, string>[] = [
+      { host, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      { host, origin: "http://devbox.corp.example.com:3002", "sec-fetch-site": "cross-site" },
+      { host, origin: "https://evil.example" },
+    ];
+    for (const headers of attempts) {
+      expect((await createFile(projectDir, "lan-cross.html", headers)).status).toBe(403);
+    }
+    expect(existsSync(join(projectDir, "lan-cross.html"))).toBe(false);
+  });
+
+  it("refuses a cross-site write on a loopback Host", async () => {
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    const host = "127.0.0.1:3002";
+
+    const attempts: Record<string, string>[] = [
+      { host, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      { host, "sec-fetch-site": "same-site" },
+      { host, origin: "https://evil.example" },
+      { host, origin: "null" },
+      { host, origin: "http://127.0.0.1:3003" },
+    ];
+    for (const headers of attempts) {
+      expect((await createFile(projectDir, "cross.html", headers)).status).toBe(403);
+    }
+    expect(existsSync(join(projectDir, "cross.html"))).toBe(false);
+  });
+
+  it("serves and saves for a LAN name the operator allowed", async () => {
+    process.env.HYPERFRAMES_PREVIEW_HOST = "0.0.0.0";
+    process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS = " other.example , DevBox.Corp.Example.com ";
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+    const host = "devbox.corp.example.com:3002";
+
+    expect((await server.app.request("/api/projects", { headers: { host } })).status).toBe(200);
+    const write = await createFile(projectDir, "lan.html", {
+      host,
+      origin: "http://devbox.corp.example.com:3002",
+      "sec-fetch-site": "same-origin",
+    });
+    expect(write.status).toBe(200);
+    expect(readFileSync(join(projectDir, "lan.html"), "utf-8")).toBe("<html>new</html>");
+  });
+
+  it("refuses a LAN name nobody allowed", async () => {
+    process.env.HYPERFRAMES_PREVIEW_HOST = "0.0.0.0";
+    server = createStudioServer({ projectDir: tmpProject() });
+
+    const res = await server.app.request("/api/projects", {
+      headers: { host: "devbox.corp.example.com:3002" },
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("saves through a proxy that sends the loopback target as Host", async () => {
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+
+    const write = await createFile(projectDir, "proxied.html", {
+      host: "127.0.0.1:3002",
+      origin: "https://box.tailnet.ts.net",
+      "sec-fetch-site": "same-origin",
+    });
+    expect(write.status).toBe(200);
+    expect(existsSync(join(projectDir, "proxied.html"))).toBe(true);
+  });
+
+  it("saves through a proxy that keeps its public Host once that name is allowed", async () => {
+    process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS = "box.tailnet.ts.net";
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+
+    const write = await createFile(projectDir, "public.html", {
+      host: "box.tailnet.ts.net",
+      origin: "https://box.tailnet.ts.net",
+    });
+    expect(write.status).toBe(200);
+    expect(existsSync(join(projectDir, "public.html"))).toBe(true);
+  });
+
+  it("still lets a local client without browser headers write", async () => {
+    const projectDir = tmpProject();
+    server = createStudioServer({ projectDir });
+
+    expect((await createFile(projectDir, "cli.html", { host: "localhost:3002" })).status).toBe(200);
+    expect(existsSync(join(projectDir, "cli.html"))).toBe(true);
+  });
+
+  it("keeps the identity endpoint closed to an allowed LAN name", async () => {
+    process.env.HYPERFRAMES_PREVIEW_HOST = "0.0.0.0";
+    process.env.HYPERFRAMES_PREVIEW_ALLOWED_HOSTS = "devbox.corp.example.com";
+    server = createStudioServer({ projectDir: tmpProject() });
+
+    const res = await server.app.request("/api/telemetry-identity", {
+      headers: { host: "devbox.corp.example.com:3002" },
+    });
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain('distinctId":"');
   });
 });
 

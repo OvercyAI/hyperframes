@@ -5,7 +5,7 @@ import {
   desktopInstalled,
   openInDesktop,
 } from "../utils/desktopApp.js";
-import { identityAllowed } from "./telemetryIdentity.js";
+import { previewHostAllowed } from "./telemetryIdentity.js";
 
 const CTA_ID = /^[A-Za-z0-9-]{1,64}$/;
 
@@ -16,9 +16,18 @@ export function sameOriginPost(headers: {
   fetchSite?: string;
 }): boolean {
   const { host, origin, fetchSite } = headers;
-  if (!host || !identityAllowed(host)) return false;
-  if (fetchSite && fetchSite !== "same-origin") return false;
-  return origin === undefined || origin === `http://${host}`;
+  if (!host || !previewHostAllowed(host)) return false;
+  if (fetchSite) return fetchSite === "same-origin";
+  return origin === undefined || originHost(origin) === host.toLowerCase();
+}
+
+function originHost(origin: string): string | null {
+  try {
+    const url = new URL(origin);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.host : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The desktop-app button's route: show it or not, the download, and whether the app here takes the project. */

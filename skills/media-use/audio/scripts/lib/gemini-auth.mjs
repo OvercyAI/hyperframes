@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { pythonInvocation } from "./python.mjs";
+import { pythonInvocation, pythonSpawnOptions } from "./python.mjs";
 
 export function geminiConfigured() {
   return Boolean(
@@ -22,7 +22,11 @@ export function geminiAuth({ run = spawnSync } = {}) {
   const { cmd, args } = pythonInvocation([
     fileURLToPath(new URL("./gemini-auth.py", import.meta.url)),
   ]);
-  const result = run(cmd, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024 });
+  const result = run(
+    cmd,
+    args,
+    pythonSpawnOptions({ encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024 }),
+  );
   let data;
   try {
     data = JSON.parse(result.stdout);

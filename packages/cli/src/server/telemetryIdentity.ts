@@ -287,6 +287,15 @@ export function identityAllowed(host: string | undefined): boolean {
   return hostMatchesBind(host, bind);
 }
 
+export function previewHostAllowed(host: string | undefined): boolean {
+  if (identityAllowed(host)) return true;
+  const requested = hostnameOf(host);
+  if (requested === "") return false;
+  return (process.env["HYPERFRAMES_PREVIEW_ALLOWED_HOSTS"] ?? "")
+    .split(",")
+    .some((name) => name.trim().toLowerCase() === requested);
+}
+
 /**
  * Re-read the persisted telemetry preference for this request.
  *

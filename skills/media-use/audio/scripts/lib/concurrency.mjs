@@ -12,3 +12,9 @@ export async function mapWithConcurrency(items, limit, fn) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return results;
 }
+
+export const MAX_TTS_CONCURRENCY = 16;
+
+export function ttsConcurrency(env = process.env) {
+  return Math.min(MAX_TTS_CONCURRENCY, Math.max(1, Number(env.HYPERFRAMES_TTS_CONCURRENCY) || 4));
+}

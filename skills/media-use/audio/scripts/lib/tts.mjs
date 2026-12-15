@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { heygenAuthHeaders, heygenCredential, heygenJSON, heygenMessage } from "./heygen.mjs";
-import { pythonInvocation } from "./python.mjs";
+import { pythonInvocation, pythonSpawnOptions } from "./python.mjs";
 import { synthesizeGemini } from "./gemini-tts.mjs";
 import { geminiConfigured } from "./gemini-auth.mjs";
 
@@ -30,9 +30,7 @@ export function heygenAvailable() {
 export function elevenlabsAvailable() {
   if (!process.env.ELEVENLABS_API_KEY) return false;
   const { cmd, args } = pythonInvocation(["-c", "import elevenlabs"]);
-  const r = spawnSync(cmd, args, {
-    stdio: "ignore",
-  });
+  const r = spawnSync(cmd, args, pythonSpawnOptions({ stdio: "ignore" }));
   return r.status === 0;
 }
 
@@ -276,7 +274,7 @@ export async function synthesizeOne({
     }
     return withTmpText(text, async (textPath) => {
       const { cmd, args } = pythonInvocation(["-c", ELEVENLABS_PY, textPath, voiceId, wavAbs]);
-      const r = await spawnP(cmd, args, {});
+      const r = await spawnP(cmd, args, pythonSpawnOptions());
       return synthResult(r, wavAbs, "elevenlabs (python)");
     });
   }
