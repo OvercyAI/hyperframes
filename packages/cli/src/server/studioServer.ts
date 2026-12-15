@@ -28,12 +28,13 @@ import { VERSION as version } from "../version.js";
 import {
   buildStudioHeadScriptsForHost,
   identityAllowed,
+  previewHostAllowed,
   refreshTelemetryPosture,
   resolveCliTelemetryDistinctId,
 } from "./telemetryIdentity.js";
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
-import { mountDesktopRoutes } from "./desktopRoutes.js";
+import { mountDesktopRoutes, sameOriginPost } from "./desktopRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
 import type { ProjectLintResult } from "@hyperframes/lint";
@@ -86,6 +87,7 @@ import {
 import { loadSharpInBackground } from "../utils/optionalPackages.js";
 
 const STUDIO_MANUAL_EDITS_PATH = ".hyperframes/studio-manual-edits.json";
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 // Under preview.ts's 3s process-exit watchdog, so shutdown() always returns
 // before that watchdog can fire and skip this file's browser cleanup.
@@ -863,6 +865,20 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // ── Build the Hono app ─────────────────────────────────────────────────
 
   const app = new Hono();
+
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host") ?? new URL(c.req.url).host;
+    if (!previewHostAllowed(host)) return c.json({ error: "forbidden" }, 403);
+    const allowed =
+      SAFE_METHODS.has(c.req.method) ||
+      sameOriginPost({
+        host,
+        origin: c.req.header("origin"),
+        fetchSite: c.req.header("sec-fetch-site"),
+      });
+    if (!allowed) return c.json({ error: "forbidden" }, 403);
+    return next();
+  });
 
   // Config probe endpoint — used by port detection to identify existing
   // HyperFrames instances and reuse them instead of spawning duplicates.

@@ -124,4 +124,20 @@ describe("sameOriginPost", () => {
     expect(sameOriginPost({ host: "localhost:3002", fetchSite: "same-site" })).toBe(false);
     expect(sameOriginPost({})).toBe(false);
   });
+
+  it("trusts the browser's same-origin verdict only once the Host passed", () => {
+    expect(
+      sameOriginPost({
+        host: "127.0.0.1:3002",
+        origin: "https://box.tailnet.ts.net",
+        fetchSite: "same-origin",
+      }),
+    ).toBe(true);
+    expect(
+      sameOriginPost({ host: "evil.test", origin: "http://evil.test", fetchSite: "same-origin" }),
+    ).toBe(false);
+    expect(sameOriginPost({ host: "localhost:3002", origin: "https://localhost:3002" })).toBe(true);
+    expect(sameOriginPost({ host: "localhost:3002", origin: "null" })).toBe(false);
+    expect(sameOriginPost({ host: "localhost:3002", origin: "file://localhost:3002" })).toBe(false);
+  });
 });
